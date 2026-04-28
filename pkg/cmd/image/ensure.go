@@ -54,7 +54,33 @@ func EnsureAllContent(ctx context.Context, client *containerd.Client, srcName st
 	for _, i := range imagesList {
 		if platMC.Match(i.platform) {
 			err = ensureOne(ctx, client, srcName, img.Target, i.platform, options)
-			if err != nil {
+			if err == nil {
+				continue
+			}
+			// Fallback: find other image names sharing the same target digest
+			// and try fetching missing layers from them. This handles cases
+			// where the same image exists under multiple registry references
+			// (e.g. different Harbor projects) and the primary one is
+			// inaccessible.
+			log.G(ctx).WithError(err).Warnf("failed to fetch missing layers for %q, trying fallback references", srcName)
+			allImages, listErr := imageService.List(ctx)
+			if listErr != nil {
+				return err
+			}
+			fallbackOK := false
+			for _, altImg := range allImages {
+				if altImg.Name == srcName {
+					continue
+				}
+				if altImg.Target.Digest == img.Target.Digest {
+					log.G(ctx).Infof("trying fallback reference %q", altImg.Name)
+					if altErr := ensureOne(ctx, client, altImg.Name, altImg.Target, i.platform, options); altErr == nil {
+						fallbackOK = true
+						break
+					}
+				}
+			}
+			if !fallbackOK {
 				return err
 			}
 		}
